@@ -2,7 +2,7 @@ name: astrbot_plugin_3chess
 display_name: 三棋合一
 desc: 一个插件畅玩中国象棋、国际象棋、五子棋：支持双人与人机、文字或图片棋盘、字母+数字坐标、@机器人走棋、UID 区分玩家与每局唯一 6 位编号；适配 OneBot v11、QQ 官方机器人与个人微信。
 short_desc: "三棋合一：中国象棋 / 国际象棋 / 五子棋，双人与人机，文字或图片棋盘。"
-version: "v1.0.0"
+version: "v1.0.1"
 author: 墨墨
 astrbot_version: ">=4.30.0,<5"
 support_platforms:
