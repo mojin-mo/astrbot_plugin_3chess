@@ -1,0 +1,32 @@
+{
+  "gomoku_board_size": {
+    "type": "int",
+    "description": "五子棋棋盘大小",
+    "hint": "范围 5~25，默认 15（即 15×15）。中国象棋固定 9×10、国际象棋固定 8×8，不受此项影响。",
+    "default": 15
+  },
+  "default_render": {
+    "type": "string",
+    "description": "默认棋盘显示方式",
+    "hint": "开局时未指定“文字/图片”则使用这里的默认值；已有对局保持各自设置。",
+    "default": "text",
+    "options": [
+      "text",
+      "image"
+    ],
+    "labels": [
+      "文字棋盘",
+      "图片棋盘"
+    ],
+    "subtitles": [
+      "纯文本发送，任何平台可用",
+      "发送渲染的 PNG 棋盘图片（需要 Pillow）"
+    ]
+  },
+  "umo_enabled": {
+    "type": "bool",
+    "description": "UMO 隔离默认值（首次运行）",
+    "hint": "默认关闭。开启后对局按 UMO（unified_msg_origin，平台+会话）隔离；关闭时按用户 UID 关联。运行中可在 WebUI 的「三棋对局」页面切换，切换结果持久保存并优先生效。",
+    "default": false
+  }
+}
