@@ -24,7 +24,7 @@
           <ul class="kv">
             <li><span>五子棋棋盘大小</span><b id="board-size">-</b></li>
             <li><span>默认显示方式</span><b id="default-render">-</b></li>
-            <li><span>对局来源日志</span><b>后台日志记录来源群聊</b></li>
+            <li><span>对局来源 / UMO</span><b>群聊/私聊 + 完整 UMO 标识</b></li>
           </ul>
           <p class="hint">
             棋盘大小与默认显示方式在 AstrBot「插件 → 三棋合一 → 配置」中调整：
@@ -70,7 +70,11 @@
           <button id="detail-close" class="btn ghost" type="button">关闭</button>
         </div>
         <div id="detail-meta" class="detail-meta"></div>
-        <pre id="detail-board" class="board"></pre>
+        <div class="detail-board-wrap">
+          <img id="detail-image" class="board-image" alt="棋盘图片" hidden />
+          <pre id="detail-board" class="board" hidden></pre>
+          <p id="detail-image-fallback" class="hint" hidden></p>
+        </div>
       </section>
     </main>
 

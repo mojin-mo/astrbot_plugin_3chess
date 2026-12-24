@@ -62,6 +62,36 @@ class RenderTest(unittest.TestCase):
         large_size = self._check_png(large, ["M13", "A1"])
         self.assertGreater(large_size[0], 500)
 
+
+    def test_gomoku_grid_lines_aligned(self):
+        """五子棋横线必须绘制在 y 坐标上，与竖线/星位/标注对齐（v1.0.3 回归）。"""
+        import io
+
+        from PIL import Image
+
+        engine = create_engine("gomoku")
+        png = render.render_png(engine)
+        image = Image.open(io.BytesIO(png)).convert("RGB")
+        # 15 路默认尺寸下的统一几何参数
+        cell = max(34, min(56, 760 // 14))
+        frame = 36 + 26
+        xb = 16 + frame
+        yb = 16 + 64 + frame
+        grid = 14 * cell
+        x = xb + grid // 2 + cell // 2
+        for i in range(15):
+            y = yb + i * cell
+            r, g, b = image.getpixel((x, y))
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            self.assertLess(lum, 125, f"第 {i} 条横线未对齐 y={y}（亮度 {lum:.1f}）")
+        # 竖线同样对齐
+        y = yb + grid // 2 + cell // 2
+        for i in range(15):
+            px = xb + i * cell
+            r, g, b = image.getpixel((px, y))
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            self.assertLess(lum, 125, f"第 {i} 条竖线未对齐 x={px}（亮度 {lum:.1f}）")
+
     def test_unknown_game_raises(self):
         engine = create_engine("gomoku")
 

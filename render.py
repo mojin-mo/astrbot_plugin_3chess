@@ -3,6 +3,8 @@
 ``render_png(engine)`` 返回 PNG 字节；Pillow 不可用时抛出
 ``RenderUnavailable``，由主插件回退到文字棋盘。
 
+v1.0.3 变更：
+- 修复五子棋棋盘横线误用 x 坐标绘制导致的网格错位，网格、星位与上下左右坐标完全对齐。
 v1.0.2 变更：
 - 三种棋盘画布整体放大，棋子/线条/字体按比例放大；
 - 中国象棋后手方（黑方）棋子图案旋转 180°（国际象棋黑方保持正向）；
@@ -819,9 +821,11 @@ def render_gomoku(engine: BaseEngine) -> bytes:
     line_width = 1 if size >= 16 else 2
 
     for i in range(size):
-        pos = xb + i * cell
-        draw.line((xb, pos, xb + grid, pos), fill=line_color, width=line_width)
-        draw.line((pos, yb, pos, yb + grid), fill=line_color, width=line_width)
+        # 横线用 y 坐标、竖线用 x 坐标，确保网格与星位/坐标标注完全对齐
+        pos_x = xb + i * cell
+        pos_y = yb + i * cell
+        draw.line((xb, pos_y, xb + grid, pos_y), fill=line_color, width=line_width)
+        draw.line((pos_x, yb, pos_x, yb + grid), fill=line_color, width=line_width)
 
     # 星位：15 路 5 点，17 路以上 9 点
     if size >= 9:

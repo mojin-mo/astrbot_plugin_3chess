@@ -68,6 +68,7 @@ class StoreTest(unittest.TestCase):
         meta = self.store.create_game(
             "chess", MODE_PVE, "text", "u1",
             group_id="100", group_name="棋友群", platform="aiocqhttp",
+            umo="aiocqhttp:GroupMessage:100",
         )
         self.assertRegex(meta["id"], r"^#[0-9A-Za-z]{6}$")
         self.assertEqual(meta["players"], {"white": "u1", "black": AI_UID})
@@ -75,7 +76,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(meta["group_id"], "100")
         self.assertEqual(meta["group_name"], "棋友群")
         self.assertEqual(meta["platform"], "aiocqhttp")
-        self.assertNotIn("umo", meta)
+        self.assertEqual(meta["umo"], "aiocqhttp:GroupMessage:100")
         outcome = self.store.apply_move(meta["id"], "u1", "e2e4")
         self.assertTrue(outcome.ok, outcome.message)
         self.assertTrue(outcome.ai_message)
@@ -90,25 +91,34 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(reloaded.games[meta["id"]]["players"], meta["players"])
         self.assertEqual(reloaded.games[meta["id"]]["group_id"], "100")
         self.assertEqual(reloaded.games[meta["id"]]["group_name"], "棋友群")
+        self.assertEqual(reloaded.games[meta["id"]]["umo"], "aiocqhttp:GroupMessage:100")
 
     def test_source_label_and_public_game(self):
         group_game = self.store.create_game(
             "gomoku", MODE_PVE, "text", "u1",
             group_id="987654", group_name="三棋同好群", platform="aiocqhttp",
+            umo="aiocqhttp:GroupMessage:987654",
         )
         private_game = self.store.create_game(
-            "chess", MODE_PVE, "text", "u2", platform="weixin_oc"
+            "chess", MODE_PVE, "text", "u2", platform="weixin_oc",
+            umo="weixin_oc:FriendMessage:u2",
         )
         self.assertEqual(
             self.store.source_label(group_game),
-            "群聊[aiocqhttp] 987654（三棋同好群）",
+            "群聊[aiocqhttp] 987654（三棋同好群）｜UMO: 「aiocqhttp:GroupMessage:987654」",
         )
-        self.assertEqual(self.store.source_label(private_game), "私聊[weixin_oc]")
+        self.assertEqual(
+            self.store.source_label(private_game),
+            "私聊[weixin_oc]｜UMO: 「weixin_oc:FriendMessage:u2」",
+        )
         public = self.store.public_game(group_game)
-        self.assertEqual(public["source"], "群聊[aiocqhttp] 987654（三棋同好群）")
+        self.assertEqual(
+            public["source"],
+            "群聊[aiocqhttp] 987654（三棋同好群）｜UMO: 「aiocqhttp:GroupMessage:987654」",
+        )
         self.assertEqual(public["group_id"], "987654")
+        self.assertEqual(public["umo"], "aiocqhttp:GroupMessage:987654")
         self.assertNotIn("state", public)
-        self.assertNotIn("umo", public)
 
     def test_pvp_wait_join_turn_and_uid(self):
         meta = self.store.create_game("gomoku", MODE_PVP, "text", "u1", group_id="100", platform="aiocqhttp")
@@ -220,14 +230,31 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.engines[gid].board_text(), before)
         self.assertEqual(self.store.games[gid]["status"], "playing")
 
-    def test_legacy_umo_field_ignored(self):
-        # 旧存档中的 umo 字段在加载时被丢弃，存档不再带 settings/umo
-        meta = self.store.create_game("gomoku", MODE_PVE, "text", "u1")
-        raw = self.store.path.read_text(encoding="utf-8")
-        self.assertNotIn("umo", raw)
+    def test_legacy_umo_field_kept_as_source(self):
+        # 旧存档中 settings 丢弃；umo 字段保留并作为来源标识
+        import json
+
+        meta = self.store.create_game(
+            "gomoku", MODE_PVE, "text", "u1",
+            umo="aiocqhttp:GroupMessage:100",
+        )
+        raw = json.loads(self.store.path.read_text(encoding="utf-8"))
         self.assertNotIn("settings", raw)
-        GameStore(self.tmp.name)
-        self.assertIn(meta["id"], self.store.games)
+        self.assertEqual(raw["games"][meta["id"]]["umo"], "aiocqhttp:GroupMessage:100")
+        # 模拟旧版档案（带 version/settings/UMO）
+        raw["version"] = 2
+        raw["settings"] = {"umo_enabled": True}
+        raw["games"][meta["id"]]["umo"] = "娱乐:FriendMessage:3C3C62D4C184E72C63FB93B6CAF6D598"
+        self.store.path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        reloaded = GameStore(self.tmp.name)
+        self.assertEqual(
+            reloaded.games[meta["id"]]["umo"],
+            "娱乐:FriendMessage:3C3C62D4C184E72C63FB93B6CAF6D598",
+        )
+        self.assertIn(
+            "UMO: 「娱乐:FriendMessage:3C3C62D4C184E72C63FB93B6CAF6D598」",
+            reloaded.source_label(reloaded.games[meta["id"]]),
+        )
 
     def test_ai_helper_works_for_all_games(self):
         from astrbot_plugin_3chess.engines import create_engine

@@ -1,7 +1,7 @@
 // 三棋对局插件页面逻辑：通过 AstrBot 注入的 window.AstrBotPluginView 与后端 Web API 通信。
 // 后端 API 由主插件 context.register_web_api 注册，路由前缀为 /astrbot_plugin_3chess/：
 //   GET  /state            对局列表（含来源群聊/私聊）+ 棋盘配置
-//   GET  /game?id=#Ab3xK9  单个对局详情与文字棋盘
+//   GET  /game?id=#Ab3xK9  单个对局详情与棋盘（详情一律返回 PNG 图片 data URL，失败时附文字备份）
 
 const bridge = window.AstrBotPluginView;
 
@@ -193,8 +193,34 @@ async function openDetail(gameId) {
       parts.push(`来源：${payload.source || "私聊"}`);
       meta.textContent = parts.filter(Boolean).join(" · ");
     }
+    // 对局详情一律以图片棋盘展示；图片生成失败时才回退文字棋盘
+    const image = $("detail-image");
     const board = $("detail-board");
-    if (board) board.textContent = payload.board_text || "";
+    const fallback = $("detail-image-fallback");
+    if (image && payload.image) {
+      image.src = payload.image;
+      image.hidden = false;
+      if (board) {
+        board.hidden = true;
+        board.textContent = "";
+      }
+      if (fallback) fallback.hidden = true;
+    } else {
+      if (image) {
+        image.hidden = true;
+        image.removeAttribute("src");
+      }
+      if (board) {
+        board.hidden = false;
+        board.textContent = payload.board_text || "";
+      }
+      if (fallback) {
+        fallback.hidden = !(payload.board_text || "");
+        fallback.textContent = payload.image_error
+          ? `图片棋盘生成失败（${payload.image_error}），已回退文字棋盘。`
+          : "图片棋盘生成失败，已回退文字棋盘。";
+      }
+    }
     const detail = $("detail");
     if (detail) {
       detail.hidden = false;

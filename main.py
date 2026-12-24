@@ -8,13 +8,14 @@
 - 支持 OneBot v11（aiocqhttp）、QQ 官方机器人（qq_official /
   qq_official_webhook）与个人微信（weixin_oc）；AstrBot 自身保证平台无关。
 - 插件 Web 页面（WebUI → 扩展 → 三棋对局）查看每局编号、来源会话、
-  状态与棋盘。
+  状态，对局详情一律以图片棋盘展示。
 - 后台日志记录每局对局来自哪个群聊（或私聊），便于追溯。
 - 棋局状态持久化到插件数据目录，重启后保留。
 """
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import tempfile
@@ -170,6 +171,15 @@ class ThreeChessPlugin(Star):
         data = self.store.public_game(meta)
         data["board_text"] = engine.board_text()
         data["legal_moves"] = engine.legal_moves()
+        # 对局详情在 WebUI 中一律以图片棋盘展示（与对局自身的文字/图片显示方式无关）
+        try:
+            png = render_png(engine)
+            data["image"] = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+            data["image_error"] = ""
+        except Exception as exc:  # noqa: BLE001 - 图片失败时回退文字棋盘
+            data["image"] = ""
+            data["image_error"] = str(exc)
+            logger.warning("三棋 WebUI 对局 %s 图片渲染失败：%s", game_id, exc)
         return json_response(data)
 
     # ------------------------------------------------------------------ 事件基础
@@ -181,8 +191,9 @@ class ThreeChessPlugin(Star):
             return ""
 
     @staticmethod
-    def _event_source(event: AstrMessageEvent) -> tuple[str, str, str]:
-        """读取事件来源：返回 (群号, 群名, 平台名)；私聊群号为空。"""
+    def _event_source(event: AstrMessageEvent) -> tuple[str, str, str, str]:
+        """读取事件来源：返回 (群号, 群名, 平台名, UMO)。UMO 形如 娱乐:FriendMessage:xxxx。"""
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
         group_id = ""
         try:
             group_id = str(event.get_group_id() or "")
@@ -204,17 +215,37 @@ class ThreeChessPlugin(Star):
                 platform = str(getter() or "")
         except Exception:
             platform = ""
-        return group_id, group_name, platform
+        if umo:
+            parts = umo.split(":")
+            if not platform and parts:
+                platform = parts[0]
+            if not group_id and len(parts) >= 3 and parts[1] == "GroupMessage":
+                group_id = parts[2]
+        else:
+            sender = ""
+            try:
+                sender = str(event.get_sender_id() or "")
+            except Exception:
+                sender = ""
+            umo = (
+                f"{platform or 'unknown'}:"
+                f"{'GroupMessage' if group_id else 'FriendMessage'}:"
+                f"{group_id or sender}"
+            )
+        return group_id, group_name, platform, umo
 
     @classmethod
     def _format_event_source(cls, event: AstrMessageEvent) -> str:
-        group_id, group_name, platform = cls._event_source(event)
+        group_id, group_name, platform, umo = cls._event_source(event)
         if group_id:
             label = f"群聊[{platform or '未知平台'}] {group_id}"
             if group_name:
                 label += f"（{group_name}）"
-            return label
-        return f"私聊[{platform}]" if platform else "私聊"
+        else:
+            label = f"私聊[{platform}]" if platform else "私聊"
+        if umo:
+            label += f"｜UMO: 「{umo}」"
+        return label
 
     def _log_event(
         self,
@@ -473,7 +504,7 @@ class ThreeChessPlugin(Star):
             render_mode = RENDER_IMAGE
         elif any(keyword in normalized for keyword in ("文字", "文本", "text")):
             render_mode = RENDER_TEXT
-        group_id, group_name, platform = self._event_source(event)
+        group_id, group_name, platform, umo = self._event_source(event)
         try:
             abandoned = self.store.abandon_active_for_uid(uid)
             for old_gid in abandoned:
@@ -489,6 +520,7 @@ class ThreeChessPlugin(Star):
                 group_id=group_id,
                 group_name=group_name,
                 platform=platform,
+                umo=umo,
             )
         except Exception as exc:  # noqa: BLE001 - 不让异常拖垮机器人
             logger.error("三棋开局失败：%s", exc)
@@ -679,8 +711,8 @@ class ThreeChessPlugin(Star):
             "  /棋 结束  结束当前对局          /棋 列表  我的最近对局\n"
             "  /棋 规则 [棋种]  各棋规则与术语  /棋 帮助  本说明\n"
             "■ 对局编号：# 开头的 6 位数字/大小写字母（如 #Ab3xK9），每局唯一。\n"
-            "  WebUI → 扩展 → 三棋对局 可查看所有对局编号、来源、状态与棋盘。\n"
-            "  后台日志会记录每局来自哪个群聊或私聊，便于追溯。"
+            "  WebUI → 扩展 → 三棋对局 可查看所有对局编号、来源（含 UMO 标识）、\n"
+            "  状态与棋盘图片；后台日志会记录每局来自哪个群聊或私聊及 UMO 标识。"
         )
 
     # ------------------------------------------------------------------ 裸坐标 @机器人

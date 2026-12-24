@@ -310,7 +310,7 @@ table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
-  min-width: 900px;
+  min-width: 1000px;
 }
 
 th,
@@ -390,7 +390,8 @@ tbody tr:last-child td {
   color: var(--muted);
   font-size: 12px;
   white-space: normal;
-  max-width: 240px;
+  word-break: break-all;
+  max-width: 320px;
 }
 
 .empty {
@@ -443,4 +444,25 @@ code {
   z-index: 99;
   max-width: 86vw;
   text-align: center;
+}
+
+.detail-board-wrap {
+  display: flex;
+  justify-content: center;
+}
+
+.board-image {
+  display: block;
+  max-width: 100%;
+  width: min(560px, 100%);
+  height: auto;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.35);
+}
+
+.board-image[hidden],
+.board[hidden],
+.hint[hidden] {
+  display: none !important;
 }

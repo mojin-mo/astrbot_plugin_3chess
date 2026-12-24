@@ -267,13 +267,11 @@ class PluginTestBase(unittest.TestCase):
 
 
 class HelpAndStartTest(PluginTestBase):
-    def test_help_without_umo(self):
+    def test_help_text(self):
         replies, text = self.start("帮助")
         self.assertEqual(len(replies), 1)
-        for keyword in ("三棋合一", "双人", "人机", "图片", "/棋 加入", "编号", "WebUI", "后台日志"):
+        for keyword in ("三棋合一", "双人", "人机", "图片", "/棋 加入", "编号", "WebUI", "后台日志", "UMO"):
             self.assertIn(keyword, text)
-        self.assertNotIn("UMO", text)
-        self.assertNotIn("UMO", text_of(self.plugin._handle_command(FakeEvent(), "")))
 
     def test_start_pve_xiangqi_text_and_move(self):
         replies, text = self.start("象棋 人机 文字")
@@ -289,10 +287,11 @@ class HelpAndStartTest(PluginTestBase):
         self.assertEqual(meta["group_id"], "88888")
         self.assertEqual(meta["group_name"], "测试群")
         self.assertEqual(meta["platform"], "aiocqhttp")
-        self.assertNotIn("umo", meta)
-        # 开局日志包含来源群聊
+        self.assertEqual(meta["umo"], "aiocqhttp:GroupMessage:88888")
+        # 开局日志包含来源群聊与完整 UMO
         self.assertIn("对局" + gid, self.log_text())
         self.assertIn("来源：群聊[aiocqhttp] 88888（测试群）", self.log_text())
+        self.assertIn("UMO: 「aiocqhttp:GroupMessage:88888」", self.log_text())
 
         # @机器人 + 坐标 走棋，电脑自动应手；日志仍带来源群聊
         ev = FakeEvent(uid="u1", text="h3e3", messages=[At("bot1")])
@@ -524,7 +523,11 @@ class UidWebLogTest(PluginTestBase):
         game_info = data["games"][0]
         self.assertEqual(game_info["id"], gid)
         self.assertRegex(game_info["id"], r"^#[0-9A-Za-z]{6}$")
-        self.assertEqual(game_info["source"], "群聊[aiocqhttp] 88888（测试群）")
+        self.assertEqual(
+            game_info["source"],
+            "群聊[aiocqhttp] 88888（测试群）｜UMO: 「aiocqhttp:GroupMessage:88888」",
+        )
+        self.assertEqual(game_info["umo"], "aiocqhttp:GroupMessage:88888")
         self.assertNotIn("state", game_info)
         # 查看单个对局棋盘
         main.request = FakeRequest(query={"id": gid})
@@ -532,11 +535,68 @@ class UidWebLogTest(PluginTestBase):
         self.assertEqual(res.data["id"], gid)
         self.assertIn("A  B", res.data["board_text"])
         self.assertTrue(res.data["legal_moves"])
+        # WebUI 对局详情一律以图片形式返回（即使对局显示方式为文字）
+        image = res.data["image"]
+        self.assertTrue(image.startswith("data:image/png;base64,"))
+        import base64 as _b64
+
+        png = _b64.b64decode(image.split(",", 1)[1])
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(res.data["image_error"], "")
+        # 图片渲染失败时回退为文字棋盘
+        orig = main.render_png
+
+        def boom(engine):
+            raise main.RenderUnavailable("测试：未安装 Pillow")
+
+        main.render_png = boom
+        try:
+            res = asyncio.run(self.plugin.web_game())
+        finally:
+            main.render_png = orig
+        self.assertEqual(res.data["image"], "")
+        self.assertIn("未安装 Pillow", res.data["image_error"])
+        self.assertIn("A  B", res.data["board_text"])
         # 不存在对局
         main.request = FakeRequest(query={"id": "#zzzzzz"})
         res = asyncio.run(self.plugin.web_game())
         self.assertEqual(res.data["status"], "error")
         self.assertEqual(res.status_code, 404)
+
+    def test_source_includes_full_umo(self):
+        _, text = self.start(
+            "国际象棋 人机 文字",
+            uid="3C3C62D4C184E72C63FB93B6CAF6D598",
+            private=True,
+            platform="娱乐",
+        )
+        gid = self.extract_id(text)
+        umo = "娱乐:FriendMessage:3C3C62D4C184E72C63FB93B6CAF6D598"
+        meta = self.plugin.store.games[gid]
+        self.assertEqual(meta["umo"], umo)
+        expected = f"私聊[娱乐]｜UMO: 「{umo}」"
+        self.assertEqual(self.plugin.store.source_label(meta), expected)
+        self.assertIn(f"来源：{expected}", self.log_text())
+        res = asyncio.run(self.plugin.web_state())
+        game_info = res.data["games"][0]
+        self.assertEqual(game_info["source"], expected)
+        self.assertEqual(game_info["umo"], umo)
+        # 群聊 UMO 同样保留
+        _, text2 = self.start(
+            "五子棋 人机 文字",
+            uid="u1",
+            private=False,
+            group_id="123456",
+            group_name="棋友群",
+            platform="aiocqhttp",
+        )
+        gid2 = self.extract_id(text2)
+        meta2 = self.plugin.store.games[gid2]
+        self.assertEqual(meta2["umo"], "aiocqhttp:GroupMessage:123456")
+        self.assertEqual(
+            self.plugin.store.source_label(meta2),
+            "群聊[aiocqhttp] 123456（棋友群）｜UMO: 「aiocqhttp:GroupMessage:123456」",
+        )
 
     def test_backend_logs_group_source_for_every_action(self):
         _, text = self.start(

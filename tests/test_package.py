@@ -81,7 +81,7 @@ class MetadataTest(unittest.TestCase):
         self.assertEqual(view["target"], "plugin_page")
         self.assertRegex(view["name"], r"^[a-zA-Z0-9_-]+$")
         self.assertTrue(view.get("title"))
-        self.assertNotIn("UMO", str(self.meta))
+        self.assertNotIn("umo_enabled", str(self.meta).lower())
         entry = ROOT / "views" / view["name"] / "index.html"
         self.assertTrue(entry.is_file())
         icon = ROOT / view["icon"]
@@ -119,9 +119,13 @@ class WebViewTest(unittest.TestCase):
     def test_html_assets_and_controls(self):
         self.assertIn('src="./app.js"', self.html)
         self.assertIn('href="./style.css"', self.html)
-        self.assertNotIn("umo", self.html.lower())
+        self.assertNotIn("umo_enabled", self.html.lower())
+        self.assertNotIn("umo-toggle", self.html.lower())
+        self.assertIn("UMO", self.html)
         self.assertIn('id="games-table"', self.html)
         self.assertIn('id="detail-board"', self.html)
+        self.assertIn('id="detail-image"', self.html)
+        self.assertIn("detail-board-wrap", self.html)
         self.assertIn('id="board-size"', self.html)
         self.assertIn("来源", self.html)
         self.assertIn("module", self.html)
@@ -131,8 +135,10 @@ class WebViewTest(unittest.TestCase):
         self.assertIn('apiGet("state")', self.js)
         self.assertIn('apiGet("game"', self.js)
         self.assertNotIn("apiPost", self.js)
-        self.assertNotIn("umo", self.js.lower())
+        self.assertNotIn("umo_enabled", self.js.lower())
         self.assertIn("board_text", self.js)
+        self.assertIn("payload.image", self.js)
+        self.assertIn("detail-image", self.js)
         self.assertIn("source", self.js)
         # 页面不引用外部 CDN/脚本
         for text in (self.html, self.css, self.js):
@@ -141,6 +147,7 @@ class WebViewTest(unittest.TestCase):
     def test_css_has_theme_support(self):
         self.assertIn('html[data-theme="dark"]', self.css)
         self.assertIn("prefers-color-scheme", self.css)
+        self.assertIn(".board-image", self.css)
 
 
 class PackagingTest(unittest.TestCase):
@@ -152,7 +159,7 @@ class PackagingTest(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         for keyword in ("中国象棋", "国际象棋", "五子棋", "双人", "人机", "图片", "文字", "MIT", "来源", "群聊"):
             self.assertIn(keyword, readme)
-        self.assertNotIn("UMO", readme)
+        self.assertIn("UMO", readme)
         license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
         self.assertIn("MIT License", license_text)
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")

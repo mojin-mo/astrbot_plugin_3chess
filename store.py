@@ -125,7 +125,7 @@ class MoveOutcome:
 
 
 class GameStore:
-    """对局的内存 + JSON 文件存储（按玩家 UID 关联）。"""
+    """对局的内存 + JSON 文件存储（按玩家 UID 关联，并记录来源会话 UMO 标识）。"""
 
     def __init__(self, data_dir: str | os.PathLike[str]) -> None:
         self.data_dir = Path(data_dir)
@@ -173,15 +173,21 @@ class GameStore:
             meta["platform"] = str(meta.get("platform", "") or "")
             meta["group_id"] = str(meta.get("group_id", "") or "")
             meta["group_name"] = str(meta.get("group_name", "") or "")
-            # 旧版会话隔离字段不再使用
-            meta.pop("umo", None)
+            # UMO（unified_msg_origin）作为来源会话标识保存，仅用于展示与日志追溯
+            meta["umo"] = str(meta.get("umo", "") or "")
+            if not meta["platform"] and meta["umo"]:
+                meta["platform"] = meta["umo"].split(":", 1)[0]
+            if not meta["group_id"] and meta["umo"]:
+                parts = meta["umo"].split(":")
+                if len(parts) >= 3 and parts[1] == "GroupMessage":
+                    meta["group_id"] = parts[2]
             self.games[gid] = meta
             self.engines[gid] = engine
 
     def save(self) -> None:
         with self._lock:
             payload = {
-                "version": 2,
+                "version": 3,
                 "games": {},
             }
             for gid, meta in self.games.items():
@@ -226,6 +232,7 @@ class GameStore:
         group_id: str = "",
         group_name: str = "",
         platform: str = "",
+        umo: str = "",
         now: int | None = None,
     ) -> dict[str, Any]:
         with self._lock:
@@ -256,6 +263,7 @@ class GameStore:
                 "group_id": str(group_id or ""),
                 "group_name": str(group_name or ""),
                 "platform": str(platform or ""),
+                "umo": str(umo or ""),
                 "created_at": timestamp,
                 "updated_at": timestamp,
                 "status": STATUS_PLAYING,
@@ -327,16 +335,27 @@ class GameStore:
         return games[0] if games else None
 
     def source_label(self, meta: dict[str, Any]) -> str:
-        """对局来源（群聊/私聊）的日志展示文本。"""
+        """对局来源（群聊/私聊 + UMO 标识）的展示与日志文本。"""
         group_id = str(meta.get("group_id", "") or "")
         group_name = str(meta.get("group_name", "") or "")
         platform = str(meta.get("platform", "") or "")
+        umo = str(meta.get("umo", "") or "")
+        if umo:
+            if not platform:
+                platform = umo.split(":", 1)[0]
+            if not group_id:
+                parts = umo.split(":")
+                if len(parts) >= 3 and parts[1] == "GroupMessage":
+                    group_id = parts[2]
         if group_id:
             label = f"群聊[{platform or '未知平台'}] {group_id}"
             if group_name:
                 label += f"（{group_name}）"
-            return label
-        return f"私聊[{platform}]" if platform else "私聊"
+        else:
+            label = f"私聊[{platform}]" if platform else "私聊"
+        if umo:
+            label += f"｜UMO: 「{umo}」"
+        return label
 
     def player_side(self, meta: dict[str, Any], uid: str) -> str | None:
         uid = str(uid or "")
@@ -600,6 +619,7 @@ class GameStore:
             "group_id": meta.get("group_id", ""),
             "group_name": meta.get("group_name", ""),
             "platform": meta.get("platform", ""),
+            "umo": meta.get("umo", ""),
             "source": self.source_label(meta),
             "created_at": int(meta.get("created_at", 0)),
             "updated_at": int(meta.get("updated_at", 0)),
