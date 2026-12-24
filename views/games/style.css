@@ -310,7 +310,7 @@ table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
-  min-width: 780px;
+  min-width: 900px;
 }
 
 th,
@@ -380,6 +380,13 @@ tbody tr:last-child td {
 }
 
 .players {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: normal;
+  max-width: 240px;
+}
+
+.source {
   color: var(--muted);
   font-size: 12px;
   white-space: normal;

@@ -22,11 +22,5 @@
       "纯文本发送，任何平台可用",
       "发送渲染的 PNG 棋盘图片（需要 Pillow）"
     ]
-  },
-  "umo_enabled": {
-    "type": "bool",
-    "description": "UMO 隔离默认值（首次运行）",
-    "hint": "默认关闭。开启后对局按 UMO（unified_msg_origin，平台+会话）隔离；关闭时按用户 UID 关联。运行中可在 WebUI 的「三棋对局」页面切换，切换结果持久保存并优先生效。",
-    "default": false
   }
 }

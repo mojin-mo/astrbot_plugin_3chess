@@ -1,8 +1,7 @@
-"""GameStore / 编号 / UID / UMO / PVE / PVP 单元测试。"""
+"""GameStore / 编号 / UID / 来源群聊 / PVE / PVP 单元测试。"""
 
 from __future__ import annotations
 
-import re
 import sys
 import tempfile
 import unittest
@@ -66,15 +65,22 @@ class StoreTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_create_pve_game_and_persist(self):
-        meta = self.store.create_game("chess", MODE_PVE, "text", "u1", "umoA")
+        meta = self.store.create_game(
+            "chess", MODE_PVE, "text", "u1",
+            group_id="100", group_name="棋友群", platform="aiocqhttp",
+        )
         self.assertRegex(meta["id"], r"^#[0-9A-Za-z]{6}$")
         self.assertEqual(meta["players"], {"white": "u1", "black": AI_UID})
         self.assertEqual(meta["status"], "playing")
+        self.assertEqual(meta["group_id"], "100")
+        self.assertEqual(meta["group_name"], "棋友群")
+        self.assertEqual(meta["platform"], "aiocqhttp")
+        self.assertNotIn("umo", meta)
         outcome = self.store.apply_move(meta["id"], "u1", "e2e4")
         self.assertTrue(outcome.ok, outcome.message)
         self.assertTrue(outcome.ai_message)
         self.assertEqual(self.store.engines[meta["id"]].turn, "white")
-        # 重新加载后状态、编号保留
+        # 重新加载后状态、编号、来源保留
         reloaded = GameStore(self.tmp.name)
         self.assertIn(meta["id"], reloaded.games)
         self.assertEqual(
@@ -82,138 +88,120 @@ class StoreTest(unittest.TestCase):
             self.store.engines[meta["id"]].board_text(),
         )
         self.assertEqual(reloaded.games[meta["id"]]["players"], meta["players"])
+        self.assertEqual(reloaded.games[meta["id"]]["group_id"], "100")
+        self.assertEqual(reloaded.games[meta["id"]]["group_name"], "棋友群")
+
+    def test_source_label_and_public_game(self):
+        group_game = self.store.create_game(
+            "gomoku", MODE_PVE, "text", "u1",
+            group_id="987654", group_name="三棋同好群", platform="aiocqhttp",
+        )
+        private_game = self.store.create_game(
+            "chess", MODE_PVE, "text", "u2", platform="weixin_oc"
+        )
+        self.assertEqual(
+            self.store.source_label(group_game),
+            "群聊[aiocqhttp] 987654（三棋同好群）",
+        )
+        self.assertEqual(self.store.source_label(private_game), "私聊[weixin_oc]")
+        public = self.store.public_game(group_game)
+        self.assertEqual(public["source"], "群聊[aiocqhttp] 987654（三棋同好群）")
+        self.assertEqual(public["group_id"], "987654")
+        self.assertNotIn("state", public)
+        self.assertNotIn("umo", public)
 
     def test_pvp_wait_join_turn_and_uid(self):
-        meta = self.store.create_game("gomoku", MODE_PVP, "text", "u1", "umoA")
+        meta = self.store.create_game("gomoku", MODE_PVP, "text", "u1", group_id="100", platform="aiocqhttp")
         gid = meta["id"]
         # 缺第二位玩家时不能走棋
         outcome = self.store.apply_move(gid, "u1", "H8")
         self.assertFalse(outcome.ok)
         self.assertIn("等待另一位玩家", outcome.message)
-        # 第一位玩家重复加入
-        ok, payload = self.store.join_game(gid, "u1")
+        ok, _payload = self.store.join_game(gid, "u1")
         self.assertFalse(ok)
-        # 第二位玩家加入
         ok, payload = self.store.join_game(gid, "u2")
         self.assertTrue(ok, payload)
         self.assertEqual(payload, "white")
         self.assertEqual(self.store.games[gid]["players"], {"black": "u1", "white": "u2"})
-        # 第三位玩家加入失败
         ok, payload = self.store.join_game(gid, "u3")
         self.assertFalse(ok)
         self.assertIn("满员", payload)
-        # 非当前回合玩家不能走
         outcome = self.store.apply_move(gid, "u2", "H8")
         self.assertFalse(outcome.ok)
         self.assertIn("轮到黑方", outcome.message)
-        # 非玩家不能走
         outcome = self.store.apply_move(gid, "u3", "H8")
         self.assertFalse(outcome.ok)
-        # 当前玩家走棋成功
         outcome = self.store.apply_move(gid, "u1", "H8")
         self.assertTrue(outcome.ok, outcome.message)
         self.assertEqual(self.store.engines[gid].turn, "white")
         self.assertEqual(outcome.ai_message, "")
-        # 认输权限：非玩家不能认输
-        ok, msg = self.store.resign(gid, "u3")
+        ok, _msg = self.store.resign(gid, "u3")
         self.assertFalse(ok)
-        # 玩家认输
         ok, msg = self.store.resign(gid, "u2")
         self.assertTrue(ok, msg)
         self.assertIn("黑方获胜", msg)
         self.assertEqual(self.store.games[gid]["status"], "resigned")
         self.assertEqual(self.store.games[gid]["winner"], "black")
-        # 结束后不能再走
         outcome = self.store.apply_move(gid, "u1", "H9")
         self.assertFalse(outcome.ok)
         self.assertTrue(outcome.finished)
 
     def test_pvp_cannot_join_pve(self):
-        meta = self.store.create_game("xiangqi", MODE_PVE, "text", "u1", "umoA")
+        meta = self.store.create_game("xiangqi", MODE_PVE, "text", "u1")
         ok, msg = self.store.join_game(meta["id"], "u2")
         self.assertFalse(ok)
         self.assertIn("人机", msg)
 
     def test_abandon_and_replace(self):
-        meta = self.store.create_game("xiangqi", MODE_PVE, "text", "u1", "umoA")
+        meta = self.store.create_game("xiangqi", MODE_PVE, "text", "u1")
         abandoned = self.store.abandon_active_for_uid("u1")
         self.assertEqual(abandoned, [meta["id"]])
         self.assertEqual(self.store.games[meta["id"]]["status"], "abandoned")
-        # 非玩家不能放弃
-        meta2 = self.store.create_game("xiangqi", MODE_PVE, "text", "u1", "umoA")
+        meta2 = self.store.create_game("xiangqi", MODE_PVE, "text", "u1")
         ok, _msg = self.store.abandon_game(meta2["id"], "u2")
         self.assertFalse(ok)
 
-    def test_uid_and_umo_scoping(self):
-        m1 = self.store.create_game("gomoku", MODE_PVE, "text", "u1", "umoA")
-        m2 = self.store.create_game("gomoku", MODE_PVE, "text", "u2", "umoB")
-        # 按 UID 区分
+    def test_uid_scoping(self):
+        m1 = self.store.create_game("gomoku", MODE_PVE, "text", "u1")
+        m2 = self.store.create_game("gomoku", MODE_PVE, "text", "u2")
+        self.assertEqual(self.store.find_active_for_uid("u1")["id"], m1["id"])
+        self.assertEqual(self.store.find_active_for_uid("u2")["id"], m2["id"])
+        self.assertIsNone(self.store.find_active_for_uid("u3"))
         self.assertEqual(
-            self.store.find_active_for_uid("u1", umo="umoB", umo_enabled=False)["id"],
-            m1["id"],
+            [g["id"] for g in self.store.find_games_for_uid("u1")], [m1["id"]]
         )
-        self.assertEqual(
-            self.store.find_active_for_uid("u2", umo="umoA", umo_enabled=False)["id"],
-            m2["id"],
-        )
-        # 开启 UMO 隔离：不同 UMO 查不到
-        self.assertIsNone(
-            self.store.find_active_for_uid("u1", umo="umoB", umo_enabled=True)
-        )
-        self.assertEqual(
-            self.store.find_active_for_uid("u1", umo="umoA", umo_enabled=True)["id"],
-            m1["id"],
-        )
-
-    def test_umo_switch_default_and_persist(self):
-        self.assertFalse(self.store.umo_enabled)
-        self.assertTrue(self.store.set_umo_enabled(True))
-        reloaded = GameStore(self.tmp.name)
-        self.assertTrue(reloaded.umo_enabled)
-        self.assertFalse(reloaded.set_umo_enabled(False))
-        self.assertFalse(GameStore(self.tmp.name).umo_enabled)
-
-    def test_initial_umo_from_config_only_when_no_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = GameStore(tmp, initial_umo=True)
-            self.assertTrue(store.umo_enabled)
-            store.set_umo_enabled(False)
-            store2 = GameStore(tmp, initial_umo=True)
-            self.assertFalse(store2.umo_enabled)
 
     def test_gomoku_board_size(self):
         meta = self.store.create_game(
-            "gomoku", MODE_PVE, "text", "u1", "umoA", board_size=9
+            "gomoku", MODE_PVE, "text", "u1", board_size=9
         )
         engine = self.store.engines[meta["id"]]
         self.assertEqual(engine.board_size, 9)
         self.assertEqual(len(engine.legal_moves()), 81)
-        # 象棋/国象固定棋盘，不受 board_size 影响
         meta2 = self.store.create_game(
-            "xiangqi", MODE_PVE, "text", "u1", "umoA", board_size=13
+            "xiangqi", MODE_PVE, "text", "u1", board_size=13
         )
         self.assertEqual(self.store.engines[meta2["id"]].board_size, 9)
 
     def test_pve_ai_end_to_end_gomoku(self):
-        meta = self.store.create_game("gomoku", MODE_PVE, "text", "u1", "umoA")
+        meta = self.store.create_game("gomoku", MODE_PVE, "text", "u1")
         gid = meta["id"]
         for coord in ("H8", "A1"):
             outcome = self.store.apply_move(gid, "u1", coord)
             self.assertTrue(outcome.ok, outcome.message)
-        # 电脑应手后仍轮到玩家
         engine = self.store.engines[gid]
         self.assertEqual(engine.turn, "black")
         last = self.store.games[gid]["last_move"]
         self.assertRegex(last, r"^[A-O][0-9]{1,2}$")
-        self.assertEqual(self.plugin_move_count(gid), 4)
+        self.assertEqual(self.move_count(gid), 4)
 
-    def plugin_move_count(self, gid):
+    def move_count(self, gid):
         return len(self.store.engines[gid].to_dict()["history"])
 
     def test_public_game_and_list(self):
-        m1 = self.store.create_game("gomoku", MODE_PVP, "image", "u1", "umoA")
+        m1 = self.store.create_game("gomoku", MODE_PVP, "image", "u1")
         self.store.join_game(m1["id"], "u2")
-        m2 = self.store.create_game("chess", MODE_PVE, "text", "u3", "umoA")
+        m2 = self.store.create_game("chess", MODE_PVE, "text", "u3")
         games = self.store.list_public_games()
         self.assertEqual(len(games), 2)
         by_id = {item["id"]: item for item in games}
@@ -221,17 +209,25 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(by_id[m1["id"]]["render_name"], "图片")
         self.assertTrue(by_id[m1["id"]]["active"])
         self.assertEqual(by_id[m2["id"]]["players"], {"white": "u3", "black": "ai"})
-        # 公共信息里不包含完整棋盘 state
-        self.assertNotIn("state", by_id[m1["id"]])
+        self.assertEqual(by_id[m2["id"]]["source"], "私聊")
 
     def test_invalid_move_does_not_change_state(self):
-        meta = self.store.create_game("xiangqi", MODE_PVE, "text", "u1", "umoA")
+        meta = self.store.create_game("xiangqi", MODE_PVE, "text", "u1")
         gid = meta["id"]
         before = self.store.engines[gid].board_text()
         outcome = self.store.apply_move(gid, "u1", "a1a10")
         self.assertFalse(outcome.ok)
         self.assertEqual(self.store.engines[gid].board_text(), before)
         self.assertEqual(self.store.games[gid]["status"], "playing")
+
+    def test_legacy_umo_field_ignored(self):
+        # 旧存档中的 umo 字段在加载时被丢弃，存档不再带 settings/umo
+        meta = self.store.create_game("gomoku", MODE_PVE, "text", "u1")
+        raw = self.store.path.read_text(encoding="utf-8")
+        self.assertNotIn("umo", raw)
+        self.assertNotIn("settings", raw)
+        GameStore(self.tmp.name)
+        self.assertIn(meta["id"], self.store.games)
 
     def test_ai_helper_works_for_all_games(self):
         from astrbot_plugin_3chess.engines import create_engine

@@ -81,6 +81,7 @@ class MetadataTest(unittest.TestCase):
         self.assertEqual(view["target"], "plugin_page")
         self.assertRegex(view["name"], r"^[a-zA-Z0-9_-]+$")
         self.assertTrue(view.get("title"))
+        self.assertNotIn("UMO", str(self.meta))
         entry = ROOT / "views" / view["name"] / "index.html"
         self.assertTrue(entry.is_file())
         icon = ROOT / view["icon"]
@@ -101,9 +102,9 @@ class ConfigSchemaTest(unittest.TestCase):
         self.assertEqual(render_cfg["type"], "string")
         self.assertEqual(render_cfg["default"], "text")
         self.assertEqual(render_cfg["options"], ["text", "image"])
-        umo = schema["umo_enabled"]
-        self.assertEqual(umo["type"], "bool")
-        self.assertIs(umo["default"], False)
+        self.assertNotIn("umo_enabled", schema)
+        self.assertEqual(set(schema.keys()), {"gomoku_board_size", "default_render"})
+        self.assertNotIn("UMO", json.dumps(schema, ensure_ascii=False))
         for key, item in schema.items():
             self.assertTrue(str(item.get("description", "")).strip(), key)
 
@@ -118,19 +119,21 @@ class WebViewTest(unittest.TestCase):
     def test_html_assets_and_controls(self):
         self.assertIn('src="./app.js"', self.html)
         self.assertIn('href="./style.css"', self.html)
-        self.assertIn('id="umo-toggle"', self.html)
+        self.assertNotIn("umo", self.html.lower())
         self.assertIn('id="games-table"', self.html)
         self.assertIn('id="detail-board"', self.html)
         self.assertIn('id="board-size"', self.html)
+        self.assertIn("来源", self.html)
         self.assertIn("module", self.html)
 
     def test_js_uses_astrbot_bridge(self):
         self.assertIn("AstrBotPluginView", self.js)
         self.assertIn('apiGet("state")', self.js)
-        self.assertIn('apiPost("settings"', self.js)
         self.assertIn('apiGet("game"', self.js)
-        self.assertIn("umo_enabled", self.js)
+        self.assertNotIn("apiPost", self.js)
+        self.assertNotIn("umo", self.js.lower())
         self.assertIn("board_text", self.js)
+        self.assertIn("source", self.js)
         # 页面不引用外部 CDN/脚本
         for text in (self.html, self.css, self.js):
             self.assertNotRegex(text, r"https?://")
@@ -147,12 +150,14 @@ class PackagingTest(unittest.TestCase):
 
     def test_readme_license_changelog(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        for keyword in ("中国象棋", "国际象棋", "五子棋", "双人", "人机", "图片", "文字", "UMO", "MIT"):
+        for keyword in ("中国象棋", "国际象棋", "五子棋", "双人", "人机", "图片", "文字", "MIT", "来源", "群聊"):
             self.assertIn(keyword, readme)
+        self.assertNotIn("UMO", readme)
         license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
         self.assertIn("MIT License", license_text)
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertIn("1.0.0", changelog)
+        self.assertIn("1.0.2", changelog)
 
 
 @unittest.skipUnless(render.Image is not None, "未安装 Pillow")

@@ -41,15 +41,20 @@ class RenderTest(unittest.TestCase):
         engine = create_engine("xiangqi")
         size = self._check_png(engine, ["h3e3", "b8e8", "b1c3"])
         self.assertGreater(size[1], size[0])
+        # v1.0.2 放大画布
+        self.assertGreaterEqual(size[0], 720)
+        self.assertGreaterEqual(size[1], 850)
 
     def test_chess_png(self):
         engine = create_engine("chess")
-        self._check_png(engine, ["e2e4", "e7e5", "g1f3"])
+        size = self._check_png(engine, ["e2e4", "e7e5", "g1f3"])
+        self.assertGreaterEqual(size[0], 800)
+        self.assertGreaterEqual(size[1], 860)
 
     def test_gomoku_png_and_sizes(self):
         engine = create_engine("gomoku")
         size_default = self._check_png(engine, ["H8", "H9", "I9"])
-        self.assertGreater(size_default[0], 500)
+        self.assertGreaterEqual(size_default[0], 900)
         small = create_engine("gomoku", board_size=9)
         small_size = self._check_png(small, ["E5"])
         self.assertLess(small_size[0], size_default[0])

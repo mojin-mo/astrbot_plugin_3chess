@@ -1,7 +1,7 @@
 """三棋对局存储、编号生成与会话编排（纯 Python，不依赖 AstrBot）。
 
 - 每个对局有唯一的 6 位编号（``#`` 开头，由数字、大小写英文字母组成）。
-- 对局按玩家 UID 记录身份与权限；可选按 UMO（unified_msg_origin）隔离。
+- 对局按玩家 UID 记录身份与权限；记录开局来源会话（群聊/私聊）供后台日志追溯。
 - 支持双人（PVP）与人机（PVE）两种模式，文字/图片渲染由主插件决定。
 """
 
@@ -125,26 +125,14 @@ class MoveOutcome:
 
 
 class GameStore:
-    """对局与设置的内存 + JSON 文件存储。"""
+    """对局的内存 + JSON 文件存储（按玩家 UID 关联）。"""
 
-    def __init__(
-        self,
-        data_dir: str | os.PathLike[str],
-        *,
-        initial_umo: bool = False,
-        default_board_size: int = 15,
-        default_render: str = RENDER_TEXT,
-    ) -> None:
+    def __init__(self, data_dir: str | os.PathLike[str]) -> None:
         self.data_dir = Path(data_dir)
         self.path = self.data_dir / "games.json"
         self._lock = threading.RLock()
         self.games: dict[str, dict[str, Any]] = {}
         self.engines: dict[str, BaseEngine] = {}
-        self.settings: dict[str, Any] = {
-            "umo_enabled": bool(initial_umo),
-            "board_size": clamp_board_size(default_board_size),
-            "default_render": normalize_render(default_render),
-        }
         self._load()
 
     # ------------------------------------------------------------------ 存取
@@ -157,14 +145,6 @@ class GameStore:
             return
         if not isinstance(raw, dict):
             return
-        saved_settings = raw.get("settings")
-        if isinstance(saved_settings, dict):
-            if "umo_enabled" in saved_settings:
-                self.settings["umo_enabled"] = bool(saved_settings["umo_enabled"])
-            if "board_size" in saved_settings:
-                self.settings["board_size"] = clamp_board_size(saved_settings["board_size"])
-            if "default_render" in saved_settings:
-                self.settings["default_render"] = normalize_render(saved_settings["default_render"])
         games = raw.get("games")
         if not isinstance(games, dict):
             return
@@ -190,14 +170,18 @@ class GameStore:
             }
             if not meta.get("id"):
                 meta["id"] = gid
+            meta["platform"] = str(meta.get("platform", "") or "")
+            meta["group_id"] = str(meta.get("group_id", "") or "")
+            meta["group_name"] = str(meta.get("group_name", "") or "")
+            # 旧版会话隔离字段不再使用
+            meta.pop("umo", None)
             self.games[gid] = meta
             self.engines[gid] = engine
 
     def save(self) -> None:
         with self._lock:
             payload = {
-                "version": 1,
-                "settings": dict(self.settings),
+                "version": 2,
                 "games": {},
             }
             for gid, meta in self.games.items():
@@ -223,17 +207,6 @@ class GameStore:
                     except OSError:
                         pass
 
-    # ------------------------------------------------------------------ 设置
-    @property
-    def umo_enabled(self) -> bool:
-        return bool(self.settings.get("umo_enabled", False))
-
-    def set_umo_enabled(self, enabled: bool) -> bool:
-        with self._lock:
-            self.settings["umo_enabled"] = bool(enabled)
-            self.save()
-            return self.settings["umo_enabled"]
-
     # ------------------------------------------------------------------ 编号与创建
     def new_game_id(self) -> str:
         for _ in range(1000):
@@ -248,9 +221,11 @@ class GameStore:
         mode: str = MODE_PVE,
         render: str = RENDER_TEXT,
         owner_uid: str = "",
-        umo: str = "",
         board_size: int = 15,
         *,
+        group_id: str = "",
+        group_name: str = "",
+        platform: str = "",
         now: int | None = None,
     ) -> dict[str, Any]:
         with self._lock:
@@ -278,7 +253,9 @@ class GameStore:
                 "board_size": engine.board_size,
                 "players": players,
                 "owner": str(owner_uid),
-                "umo": str(umo or ""),
+                "group_id": str(group_id or ""),
+                "group_name": str(group_name or ""),
+                "platform": str(platform or ""),
                 "created_at": timestamp,
                 "updated_at": timestamp,
                 "status": STATUS_PLAYING,
@@ -327,8 +304,6 @@ class GameStore:
         self,
         uid: str,
         *,
-        umo: str | None = None,
-        umo_enabled: bool = False,
         active_only: bool = True,
     ) -> list[dict[str, Any]]:
         uid = str(uid or "")
@@ -337,8 +312,6 @@ class GameStore:
         result: list[dict[str, Any]] = []
         for meta in self.games.values():
             if active_only and meta.get("status") != STATUS_PLAYING:
-                continue
-            if umo_enabled and umo is not None and meta.get("umo") != umo:
                 continue
             players = meta.get("players") or {}
             if any(
@@ -349,13 +322,21 @@ class GameStore:
         result.sort(key=lambda m: int(m.get("updated_at", 0)), reverse=True)
         return result
 
-    def find_active_for_uid(
-        self, uid: str, *, umo: str | None = None, umo_enabled: bool = False
-    ) -> dict[str, Any] | None:
-        games = self.find_games_for_uid(
-            uid, umo=umo, umo_enabled=umo_enabled, active_only=True
-        )
+    def find_active_for_uid(self, uid: str) -> dict[str, Any] | None:
+        games = self.find_games_for_uid(uid, active_only=True)
         return games[0] if games else None
+
+    def source_label(self, meta: dict[str, Any]) -> str:
+        """对局来源（群聊/私聊）的日志展示文本。"""
+        group_id = str(meta.get("group_id", "") or "")
+        group_name = str(meta.get("group_name", "") or "")
+        platform = str(meta.get("platform", "") or "")
+        if group_id:
+            label = f"群聊[{platform or '未知平台'}] {group_id}"
+            if group_name:
+                label += f"（{group_name}）"
+            return label
+        return f"私聊[{platform}]" if platform else "私聊"
 
     def player_side(self, meta: dict[str, Any], uid: str) -> str | None:
         uid = str(uid or "")
@@ -575,15 +556,11 @@ class GameStore:
         self,
         uid: str,
         *,
-        umo: str | None = None,
-        umo_enabled: bool = False,
         now: int | None = None,
     ) -> list[str]:
         """放弃该用户进行中的对局，返回被放弃的对局编号列表。"""
         with self._lock:
-            games = self.find_games_for_uid(
-                uid, umo=umo, umo_enabled=umo_enabled, active_only=True
-            )
+            games = self.find_games_for_uid(uid, active_only=True)
             abandoned: list[str] = []
             stamp = int(time.time() if now is None else now)
             for meta in games:
@@ -620,7 +597,10 @@ class GameStore:
             "current_turn_name": engine.side_label(current_side) if engine and current_side else "",
             "players": dict(meta.get("players") or {}),
             "owner": meta.get("owner", ""),
-            "umo": meta.get("umo", ""),
+            "group_id": meta.get("group_id", ""),
+            "group_name": meta.get("group_name", ""),
+            "platform": meta.get("platform", ""),
+            "source": self.source_label(meta),
             "created_at": int(meta.get("created_at", 0)),
             "updated_at": int(meta.get("updated_at", 0)),
             "last_move": meta.get("last_move", ""),

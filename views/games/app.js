@@ -1,7 +1,6 @@
 // 三棋对局插件页面逻辑：通过 AstrBot 注入的 window.AstrBotPluginView 与后端 Web API 通信。
 // 后端 API 由主插件 context.register_web_api 注册，路由前缀为 /astrbot_plugin_3chess/：
-//   GET  /state            对局列表 + UMO 开关 + 棋盘配置
-//   POST /settings         { umo_enabled: boolean } 切换 UMO 开关
+//   GET  /state            对局列表（含来源群聊/私聊）+ 棋盘配置
 //   GET  /game?id=#Ab3xK9  单个对局详情与文字棋盘
 
 const bridge = window.AstrBotPluginView;
@@ -16,7 +15,6 @@ const REFRESH_INTERVAL_MS = 5000;
 
 const state = {
   games: [],
-  umoEnabled: false,
   boardSize: 15,
   defaultRender: "text",
   activeOnly: false,
@@ -84,14 +82,6 @@ function toast(message) {
 }
 
 function renderSettings() {
-  const toggle = $("umo-toggle");
-  const pill = $("umo-state");
-  if (toggle) toggle.checked = state.umoEnabled;
-  if (pill) {
-    pill.textContent = state.loaded ? (state.umoEnabled ? "已开启" : "已关闭") : "读取中…";
-    pill.classList.toggle("on", state.umoEnabled);
-    pill.classList.toggle("off", state.loaded && !state.umoEnabled);
-  }
   const boardSize = $("board-size");
   if (boardSize) {
     boardSize.textContent = state.boardSize ? `${state.boardSize}×${state.boardSize}` : "-";
@@ -150,6 +140,7 @@ function renderTable() {
         )}</span></td>
         <td>${escapeHtml(turn)}</td>
         <td class="players">${escapeHtml(playerSummary(game))}</td>
+        <td class="source">${escapeHtml(game.source || "私聊")}</td>
         <td>${escapeHtml(formatTime(game.updated_at))}</td>
       </tr>`;
     })
@@ -167,7 +158,6 @@ async function loadState(showNotice = false) {
     const data = await bridge.apiGet("state");
     const payload = data && typeof data === "object" ? data : {};
     state.games = Array.isArray(payload.games) ? payload.games : [];
-    state.umoEnabled = Boolean(payload.umo_enabled);
     state.boardSize = Number(payload.board_size) || 15;
     state.defaultRender = String(payload.default_render || "text");
     state.loaded = true;
@@ -177,24 +167,6 @@ async function loadState(showNotice = false) {
     state.loaded = true;
     renderSettings();
     toast(`读取对局失败：${error && error.message ? error.message : error}`);
-  }
-}
-
-async function onUmoToggle(event) {
-  const checkbox = event.target;
-  const next = Boolean(checkbox.checked);
-  checkbox.disabled = true;
-  try {
-    const data = await bridge.apiPost("settings", { umo_enabled: next });
-    const payload = data && typeof data === "object" ? data : {};
-    state.umoEnabled = Boolean(payload.umo_enabled);
-    toast(state.umoEnabled ? "UMO 开关已开启" : "UMO 开关已关闭");
-  } catch (error) {
-    state.umoEnabled = !next;
-    toast(`保存失败：${error && error.message ? error.message : error}`);
-  } finally {
-    checkbox.disabled = false;
-    renderSettings();
   }
 }
 
@@ -218,6 +190,7 @@ async function openDetail(gameId) {
       if (payload.winner_name) parts.push(`胜方：${payload.winner_name}`);
       if (payload.current_turn_name) parts.push(`轮到：${payload.current_turn_name}`);
       parts.push(`玩家：${playerSummary(payload)}`);
+      parts.push(`来源：${payload.source || "私聊"}`);
       meta.textContent = parts.filter(Boolean).join(" · ");
     }
     const board = $("detail-board");
@@ -243,9 +216,6 @@ function closeDetail() {
 function bindEvents() {
   const refresh = $("refresh");
   if (refresh) refresh.addEventListener("click", () => loadState(true));
-
-  const toggle = $("umo-toggle");
-  if (toggle) toggle.addEventListener("change", onUmoToggle);
 
   const activeOnly = $("active-only");
   if (activeOnly) {

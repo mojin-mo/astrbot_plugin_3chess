@@ -10,6 +10,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 PARENT = ROOT.parent
@@ -19,8 +20,20 @@ if str(PARENT) not in sys.path:
 
 # ---------------------------------------------------------------------- 假 AstrBot
 class _FakeLogger:
-    def __getattr__(self, name):
-        return lambda *args, **kwargs: None
+    def __init__(self):
+        self.records: list[tuple[str, str]] = []
+
+    def info(self, msg, *args):
+        self.records.append(("info", msg % args if args else str(msg)))
+
+    def warning(self, msg, *args):
+        self.records.append(("warning", msg % args if args else str(msg)))
+
+    def error(self, msg, *args):
+        self.records.append(("error", msg % args if args else str(msg)))
+
+    def text(self):
+        return "\n".join(message for _, message in self.records)
 
 
 class _FakeFilter:
@@ -114,7 +127,9 @@ class FakeEvent:
         self,
         uid="u1",
         text="",
-        umo="aiocqhttp:GroupMessage:100",
+        group_id="88888",
+        group_name="测试群",
+        platform="aiocqhttp",
         self_id="bot1",
         private=False,
         messages=None,
@@ -122,14 +137,20 @@ class FakeEvent:
     ):
         self.uid = uid
         self.text = text
-        self.umo = umo
+        if private:
+            group_id = ""
+        self.group_id = group_id
+        self.group_name = group_name
+        self.platform = platform
         self.self_id = self_id
         self.private = private
         self._messages = list(messages or [])
         self.is_at_or_wake_command = is_wake
-        self.unified_msg_origin = umo
         self.message_str = text
         self.tracked_files = []
+        group = SimpleNamespace(group_name=group_name) if group_id else None
+        self.message_obj = SimpleNamespace(group=group)
+        self.unified_msg_origin = f"{platform}:{'Friend' if private else 'Group'}Message:{group_id or uid}"
 
     def get_sender_id(self):
         return self.uid
@@ -139,6 +160,12 @@ class FakeEvent:
 
     def get_self_id(self):
         return self.self_id
+
+    def get_group_id(self):
+        return self.group_id
+
+    def get_platform_name(self):
+        return self.platform
 
     def get_message_str(self):
         return self.text
@@ -184,9 +211,7 @@ def collect(async_gen):
 
 
 def text_of(replies):
-    return "\n".join(
-        item[1] for item in replies if item[0] == "text"
-    )
+    return "\n".join(item[1] for item in replies if item[0] == "text")
 
 
 GAME_ID_RE = re.compile(r"#[0-9A-Za-z]{6}")
@@ -199,7 +224,10 @@ class PluginTestBase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self._orig_root = main._plugin_data_root
         self._orig_request = main.request
+        self._orig_logger = main.logger
         main._plugin_data_root = lambda: Path(self.tmp.name)
+        main.logger = _FakeLogger()
+        self.logger = main.logger
         self.ctx = FakeContext()
         self.plugin = main.ThreeChessPlugin(self.ctx, dict(self.config))
         self.data_dir = Path(self.tmp.name) / main.PLUGIN_NAME
@@ -207,10 +235,25 @@ class PluginTestBase(unittest.TestCase):
     def tearDown(self):
         main._plugin_data_root = self._orig_root
         main.request = self._orig_request
+        main.logger = self._orig_logger
         self.tmp.cleanup()
 
-    def start(self, params, uid="u1", umo="aiocqhttp:GroupMessage:100", private=False):
-        ev = FakeEvent(uid=uid, umo=umo, private=private)
+    def start(
+        self,
+        params,
+        uid="u1",
+        private=False,
+        group_id="88888",
+        group_name="测试群",
+        platform="aiocqhttp",
+    ):
+        ev = FakeEvent(
+            uid=uid,
+            private=private,
+            group_id=group_id,
+            group_name=group_name,
+            platform=platform,
+        )
         replies = self.plugin._handle_command(ev, params)
         return replies, text_of(replies)
 
@@ -219,15 +262,18 @@ class PluginTestBase(unittest.TestCase):
         self.assertIsNotNone(match, f"回复中没有对局编号：{text}")
         return match.group(0)
 
+    def log_text(self):
+        return self.logger.text()
+
 
 class HelpAndStartTest(PluginTestBase):
-    def test_help(self):
+    def test_help_without_umo(self):
         replies, text = self.start("帮助")
         self.assertEqual(len(replies), 1)
-        for keyword in ("三棋合一", "双人", "人机", "图片", "/棋 加入", "UMO", "编号"):
+        for keyword in ("三棋合一", "双人", "人机", "图片", "/棋 加入", "编号", "WebUI", "后台日志"):
             self.assertIn(keyword, text)
-        # 空参数也返回帮助
-        self.assertIn("三棋合一", text_of(self.plugin._handle_command(FakeEvent(), "")))
+        self.assertNotIn("UMO", text)
+        self.assertNotIn("UMO", text_of(self.plugin._handle_command(FakeEvent(), "")))
 
     def test_start_pve_xiangqi_text_and_move(self):
         replies, text = self.start("象棋 人机 文字")
@@ -240,9 +286,15 @@ class HelpAndStartTest(PluginTestBase):
         self.assertEqual(meta["mode"], "pve")
         self.assertEqual(meta["render"], "text")
         self.assertEqual(meta["players"], {"red": "u1", "black": "ai"})
-        self.assertEqual(meta["umo"], "aiocqhttp:GroupMessage:100")
+        self.assertEqual(meta["group_id"], "88888")
+        self.assertEqual(meta["group_name"], "测试群")
+        self.assertEqual(meta["platform"], "aiocqhttp")
+        self.assertNotIn("umo", meta)
+        # 开局日志包含来源群聊
+        self.assertIn("对局" + gid, self.log_text())
+        self.assertIn("来源：群聊[aiocqhttp] 88888（测试群）", self.log_text())
 
-        # @机器人 + 坐标 走棋，电脑自动应手
+        # @机器人 + 坐标 走棋，电脑自动应手；日志仍带来源群聊
         ev = FakeEvent(uid="u1", text="h3e3", messages=[At("bot1")])
         replies = collect(self.plugin.on_coordinate(ev))
         reply_text = text_of(replies)
@@ -251,16 +303,22 @@ class HelpAndStartTest(PluginTestBase):
         engine = self.plugin.store.engines[gid]
         self.assertEqual(engine.turn, "red")
         self.assertEqual(meta["status"], "playing")
+        move_logs = [
+            rec
+            for _, rec in self.logger.records
+            if "走棋" in rec and "对局" + gid in rec
+        ]
+        self.assertTrue(move_logs, self.log_text())
+        self.assertIn("来源：群聊[aiocqhttp] 88888（测试群）", move_logs[-1])
+        self.assertIn("电脑：", move_logs[-1])
 
     def test_start_variants_and_defaults(self):
-        # 未写模式/显示 → 默认人机 + 配置默认文字
         _, text = self.start("五子棋")
         self.assertIn("五子棋", text)
         gid = self.extract_id(text)
         meta = self.plugin.store.games[gid]
         self.assertEqual(meta["mode"], "pve")
         self.assertEqual(meta["render"], "text")
-        # 顺序可乱、别名可用
         _, text = self.start("国际象棋 图片 双人")
         self.assertIn("国际象棋", text)
         gid = self.extract_id(text)
@@ -268,13 +326,17 @@ class HelpAndStartTest(PluginTestBase):
         self.assertEqual(meta["game"], "chess")
         self.assertEqual(meta["mode"], MODE_PVP)
         self.assertEqual(meta["render"], "image")
-        # 开局自动结束此前进行中的对局
         self.assertIn("已自动结束", text)
-        # 中文别名 /pvp 等
         _, text = self.start("国象 pvp 文字")
         self.assertIn("国际象棋", text)
         gid = self.extract_id(text)
         self.assertEqual(self.plugin.store.games[gid]["mode"], MODE_PVP)
+
+    def test_private_chat_game_logs_private_source(self):
+        _, text = self.start("五子棋 人机 文字", uid="u9", private=True)
+        gid = self.extract_id(text)
+        self.assertIn("来源：私聊[aiocqhttp]", self.log_text())
+        self.assertIn("对局" + gid, self.log_text())
 
     def test_invalid_start(self):
         _, text = self.start("飞行棋")
@@ -322,7 +384,6 @@ class ImageRenderTest(PluginTestBase):
         data = Path(image_path).read_bytes()
         self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertIn("对局编号", text_of(replies))
-        # 清理临时文件
         try:
             os.remove(image_path)
         except OSError:
@@ -354,63 +415,61 @@ class PvpFlowTest(PluginTestBase):
         meta = self.plugin.store.games[gid]
         self.assertEqual(meta["players"], {"black": "u1", "white": None})
 
-        # u1 未 @机器人：拒绝
         ev_no_at = FakeEvent(uid="u1", messages=[])
         replies = self.plugin._cmd_move(ev_no_at, "H8")
         self.assertIn("必须 @机器人", text_of(replies))
-        # u1 已 @机器人：还在等待另一位玩家
         ev_at = FakeEvent(uid="u1", messages=[At("bot1")])
         self.assertIn("等待另一位玩家", text_of(self.plugin._cmd_move(ev_at, "H8")))
-        # 其他玩家加入
         replies = self.plugin._handle_command(
             FakeEvent(uid="u2"), f"加入 {gid}"
         )
         self.assertIn("已加入", text_of(replies))
         self.assertEqual(meta["players"], {"black": "u1", "white": "u2"})
-        # u2 未 @ 不能走
         self.assertIn(
             "必须 @机器人",
             text_of(self.plugin._cmd_move(FakeEvent(uid="u2", messages=[]), "I8")),
         )
-        # 非玩家不能走
         self.assertIn(
             "没有进行中的对局",
             text_of(self.plugin._cmd_move(FakeEvent(uid="u3", messages=[At("bot1")]), "H8")),
         )
-        # u1 回合，u2 抢走被拒（即使 @ 了）
         self.assertIn(
             "轮到黑方",
             text_of(self.plugin._cmd_move(FakeEvent(uid="u2", messages=[At("bot1")]), "H9")),
         )
-        # u1 成功落子
         replies = self.plugin._cmd_move(FakeEvent(uid="u1", messages=[At("bot1")]), "H8")
         self.assertIn("落子 H8", text_of(replies))
         self.assertEqual(self.plugin.store.engines[gid].turn, "white")
 
-        # 裸坐标 @ 机器人：u2 成功走棋
         ev_u2 = FakeEvent(uid="u2", text="H9", messages=[At("bot1")])
         reply_text = text_of(collect(self.plugin.on_coordinate(ev_u2)))
         self.assertIn("落子 H9", reply_text)
         self.assertIn("轮到黑方", reply_text)
-        # u1 裸坐标但没 @ 机器人 → 拒绝
         ev_u1_no_at = FakeEvent(uid="u1", text="H10", messages=[])
         reply_text = text_of(collect(self.plugin.on_coordinate(ev_u1_no_at)))
         self.assertIn("必须 @机器人", reply_text)
-        # u1 @ 机器人坐标走棋成功
         ev_u1_at = FakeEvent(uid="u1", text="H10", messages=[At("bot1")])
         reply_text = text_of(collect(self.plugin.on_coordinate(ev_u1_at)))
         self.assertIn("落子 H10", reply_text)
 
-        # u2 认输，u1 胜
         replies = self.plugin._cmd_resign(FakeEvent(uid="u2"))
         self.assertIn("认输", text_of(replies))
         self.assertIn("黑方获胜", text_of(replies))
         self.assertEqual(meta["status"], "resigned")
         self.assertEqual(meta["winner"], "black")
-        # 结束后查看无进行中对局
         self.assertIn(
             "没有进行中的对局", text_of(self.plugin._cmd_show(FakeEvent(uid="u1")))
         )
+        # 日志包含来源群聊（加入、走棋、认输）
+        logs = self.log_text()
+        for action in ("加入对局", "走棋", "认输"):
+            matching = [
+                rec
+                for _, rec in self.logger.records
+                if action in rec and f"对局{gid}" in rec
+            ]
+            self.assertTrue(matching, f"缺少{action}日志：{logs}")
+            self.assertIn("来源：群聊[aiocqhttp] 88888（测试群）", matching[-1])
 
     def test_private_chat_counts_as_at(self):
         _, text = self.start("五子棋 双人 文字", uid="u1", private=True)
@@ -423,8 +482,6 @@ class PvpFlowTest(PluginTestBase):
         _, text = self.start("象棋 双人 文字", uid="u1")
         gid = self.extract_id(text)
         self.plugin._handle_command(FakeEvent(uid="u2"), f"加入 {gid}")
-        # u2 还没有走棋，但可以认输吗？当前没有进行中以外的限制 → 可以
-        # 先验证非玩家 u3 没有对局
         self.assertIn(
             "没有进行中的对局", text_of(self.plugin._cmd_resign(FakeEvent(uid="u3")))
         )
@@ -433,7 +490,7 @@ class PvpFlowTest(PluginTestBase):
         self.assertEqual(self.plugin.store.games[gid]["winner"], "red")
 
 
-class UidUmoWebTest(PluginTestBase):
+class UidWebLogTest(PluginTestBase):
     def test_uid_separation_and_list(self):
         _, text1 = self.start("五子棋 人机 文字", uid="u1")
         gid1 = self.extract_id(text1)
@@ -442,40 +499,37 @@ class UidUmoWebTest(PluginTestBase):
         self.assertNotEqual(gid1, gid2)
         self.assertEqual(self.plugin._current_game(FakeEvent(uid="u1"))["id"], gid1)
         self.assertEqual(self.plugin._current_game(FakeEvent(uid="u2"))["id"], gid2)
-        # 列表只列出自己的对局
         l1 = text_of(self.plugin._cmd_list(FakeEvent(uid="u1")))
         self.assertIn(gid1, l1)
         self.assertNotIn(gid2, l1)
-        # u2 不能操作 u1 的对局
-        self.assertEqual(
-            self.plugin._current_game(FakeEvent(uid="u3")), None
-        )
+        self.assertIsNone(self.plugin._current_game(FakeEvent(uid="u3")))
 
-    def test_umo_switch_and_isolation(self):
-        ev_a = FakeEvent(uid="u1", umo="aiocqhttp:GroupMessage:A")
-        _, text_a = self.start("五子棋 人机 文字", uid="u1", umo="aiocqhttp:GroupMessage:A")
-        gid_a = self.extract_id(text_a)
-        # Web API 已注册
-        routes = [item[0] for item in self.ctx.web_apis]
+    def test_web_routes_no_umo(self):
+        routes = {item[0]: item for item in self.ctx.web_apis}
         self.assertIn(f"/{main.PLUGIN_NAME}/state", routes)
-        self.assertIn(f"/{main.PLUGIN_NAME}/settings", routes)
         self.assertIn(f"/{main.PLUGIN_NAME}/game", routes)
-        # 默认关闭
+        self.assertNotIn(f"/{main.PLUGIN_NAME}/settings", routes)
+        self.assertFalse(hasattr(self.plugin, "web_settings"))
+
+    def test_web_state_and_game(self):
+        _, text = self.start("五子棋 人机 文字", uid="u1")
+        gid = self.extract_id(text)
         res = asyncio.run(self.plugin.web_state())
         self.assertIsInstance(res, _FakeJSON)
         data = res.data
-        self.assertFalse(data["umo_enabled"])
+        self.assertNotIn("umo_enabled", data)
         self.assertEqual(data["board_size"], 15)
         self.assertEqual(data["default_render"], "text")
         self.assertEqual(len(data["games"]), 1)
         game_info = data["games"][0]
-        self.assertEqual(game_info["id"], gid_a)
+        self.assertEqual(game_info["id"], gid)
         self.assertRegex(game_info["id"], r"^#[0-9A-Za-z]{6}$")
+        self.assertEqual(game_info["source"], "群聊[aiocqhttp] 88888（测试群）")
         self.assertNotIn("state", game_info)
         # 查看单个对局棋盘
-        main.request = FakeRequest(query={"id": gid_a})
+        main.request = FakeRequest(query={"id": gid})
         res = asyncio.run(self.plugin.web_game())
-        self.assertEqual(res.data["id"], gid_a)
+        self.assertEqual(res.data["id"], gid)
         self.assertIn("A  B", res.data["board_text"])
         self.assertTrue(res.data["legal_moves"])
         # 不存在对局
@@ -483,40 +537,40 @@ class UidUmoWebTest(PluginTestBase):
         res = asyncio.run(self.plugin.web_game())
         self.assertEqual(res.data["status"], "error")
         self.assertEqual(res.status_code, 404)
-        # 缺少参数
-        main.request = FakeRequest(payload={})
-        res = asyncio.run(self.plugin.web_settings())
-        self.assertEqual(res.data["status"], "error")
-        self.assertEqual(res.status_code, 400)
-        # 开启 UMO
-        main.request = FakeRequest(payload={"umo_enabled": True})
-        res = asyncio.run(self.plugin.web_settings())
-        self.assertTrue(res.data["umo_enabled"])
-        self.assertTrue(self.plugin.store.umo_enabled)
-        self.assertTrue(GameStore(self.data_dir).umo_enabled)
-        # 开启 UMO 后：不同 UMO 查不到对局
-        self.assertIsNone(
-            self.plugin._current_game(
-                FakeEvent(uid="u1", umo="aiocqhttp:GroupMessage:OTHER")
-            )
+
+    def test_backend_logs_group_source_for_every_action(self):
+        _, text = self.start(
+            "象棋 双人 文字",
+            uid="u1",
+            group_id="123456",
+            group_name="棋友群",
+            platform="aiocqhttp",
         )
-        self.assertEqual(
-            self.plugin._current_game(
-                FakeEvent(uid="u1", umo="aiocqhttp:GroupMessage:A")
-            )["id"],
-            gid_a,
+        gid = self.extract_id(text)
+        expected = "来源：群聊[aiocqhttp] 123456（棋友群）"
+        self.assertIn(expected, self.log_text())
+        # 走棋日志
+        replies = self.plugin._cmd_move(
+            FakeEvent(uid="u1", group_id="123456", group_name="棋友群", messages=[At("bot1")]),
+            "h3e3",
         )
-        # 关闭 UMO（字符串形式）
-        main.request = FakeRequest(payload={"umo_enabled": "false"})
-        res = asyncio.run(self.plugin.web_settings())
-        self.assertFalse(res.data["umo_enabled"])
-        self.assertFalse(self.plugin.store.umo_enabled)
-        self.assertEqual(
-            self.plugin._current_game(
-                FakeEvent(uid="u1", umo="aiocqhttp:GroupMessage:OTHER")
-            )["id"],
-            gid_a,
-        )
+        self.assertIn("走棋", text_of(replies))
+        move_logs = [rec for _, rec in self.logger.records if "走棋" in rec and f"对局{gid}" in rec]
+        self.assertTrue(move_logs)
+        self.assertIn(expected, move_logs[-1])
+        # 加入、结束日志
+        self.plugin._handle_command(FakeEvent(uid="u2", group_id="123456", group_name="棋友群"), f"加入 {gid}")
+        self.plugin._cmd_abandon(FakeEvent(uid="u1", group_id="123456", group_name="棋友群"))
+        join_logs = [rec for _, rec in self.logger.records if "加入对局" in rec and f"对局{gid}" in rec]
+        end_logs = [rec for _, rec in self.logger.records if "结束对局" in rec and f"对局{gid}" in rec]
+        self.assertTrue(join_logs)
+        self.assertIn(expected, join_logs[-1])
+        self.assertTrue(end_logs)
+        self.assertIn(expected, end_logs[-1])
+        # 持久化后来源仍保留
+        reloaded = GameStore(self.data_dir)
+        self.assertEqual(reloaded.games[gid]["group_id"], "123456")
+        self.assertEqual(reloaded.games[gid]["group_name"], "棋友群")
 
     def test_game_command_and_list(self):
         _, text = self.start("象棋 人机 文字", uid="u1")
@@ -524,14 +578,12 @@ class UidUmoWebTest(PluginTestBase):
         replies, reply_text = self.start("查看", uid="u1")
         self.assertIn(gid, reply_text)
         self.assertIn("帅", reply_text)
-        replies, reply_text = self.start(f"走 h3e3", uid="u1")
+        replies, reply_text = self.start("走 h3e3", uid="u1")
         self.assertIn("走棋", reply_text)
         self.assertIn("电脑应手", reply_text)
-        # “结束”放弃对局
         replies, reply_text = self.start("结束", uid="u1")
         self.assertIn("已结束", reply_text)
         self.assertIsNone(self.plugin._current_game(FakeEvent(uid="u1")))
-        # 列表仍可看到历史对局
         replies, reply_text = self.start("列表", uid="u1")
         self.assertIn(gid, reply_text)
         self.assertIn("已放弃", reply_text)

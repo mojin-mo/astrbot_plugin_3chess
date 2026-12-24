@@ -19,27 +19,12 @@
       <section class="cards">
         <div class="card">
           <div class="card-head">
-            <h2>UMO 开关</h2>
-            <span id="umo-state" class="pill">读取中…</span>
-          </div>
-          <label class="switch-row" for="umo-toggle">
-            <input type="checkbox" id="umo-toggle" />
-            <span class="switch" aria-hidden="true"></span>
-            <span class="switch-label">启用 UMO 隔离</span>
-          </label>
-          <p class="hint">
-            默认关闭。关闭时按玩家 UID 关联对局；开启后对局按 UMO（unified_msg_origin，
-            平台 + 会话）隔离，不同群聊/私聊互不可见。开关立即生效并持久保存。
-          </p>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
             <h2>棋盘设置</h2>
           </div>
           <ul class="kv">
             <li><span>五子棋棋盘大小</span><b id="board-size">-</b></li>
             <li><span>默认显示方式</span><b id="default-render">-</b></li>
+            <li><span>对局来源日志</span><b>后台日志记录来源群聊</b></li>
           </ul>
           <p class="hint">
             棋盘大小与默认显示方式在 AstrBot「插件 → 三棋合一 → 配置」中调整：
@@ -67,6 +52,7 @@
                 <th>状态</th>
                 <th>轮到</th>
                 <th>玩家（UID）</th>
+                <th>来源</th>
                 <th>更新时间</th>
               </tr>
             </thead>

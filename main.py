@@ -7,8 +7,9 @@
 - 按用户 UID 区分玩家与权限；双人对局走棋必须 @机器人 并发送坐标。
 - 支持 OneBot v11（aiocqhttp）、QQ 官方机器人（qq_official /
   qq_official_webhook）与个人微信（weixin_oc）；AstrBot 自身保证平台无关。
-- 插件 Web 页面（WebUI → 扩展 → 三棋对局）查看每局编号与状态、
-  查看棋盘，并控制 UMO 开关（默认关闭）。
+- 插件 Web 页面（WebUI → 扩展 → 三棋对局）查看每局编号、来源会话、
+  状态与棋盘。
+- 后台日志记录每局对局来自哪个群聊（或私聊），便于追溯。
 - 棋局状态持久化到插件数据目录，重启后保留。
 """
 
@@ -120,12 +121,7 @@ class ThreeChessPlugin(Star):
         super().__init__(context)
         self.config = config or {}
         data_dir = _plugin_data_root() / PLUGIN_NAME
-        self.store = GameStore(
-            data_dir,
-            initial_umo=bool(self.config.get("umo_enabled", False)),
-            default_board_size=self._config_board_size(),
-            default_render=self._config_default_render(),
-        )
+        self.store = GameStore(data_dir)
         self._register_web_api()
 
     # ------------------------------------------------------------------ 配置
@@ -146,13 +142,7 @@ class ThreeChessPlugin(Star):
                 f"/{PLUGIN_NAME}/state",
                 self.web_state,
                 ["GET"],
-                "三棋插件状态：对局列表与 UMO 开关",
-            )
-            register(
-                f"/{PLUGIN_NAME}/settings",
-                self.web_settings,
-                ["POST"],
-                "三棋插件设置：切换 UMO 开关",
+                "三棋插件状态：对局列表（含来源会话）与棋盘配置",
             )
             register(
                 f"/{PLUGIN_NAME}/game",
@@ -165,7 +155,6 @@ class ThreeChessPlugin(Star):
 
     async def web_state(self):
         payload = {
-            "umo_enabled": self.store.umo_enabled,
             "board_size": self._config_board_size(),
             "default_render": self._config_default_render(),
             "games": self.store.list_public_games(),
@@ -183,27 +172,6 @@ class ThreeChessPlugin(Star):
         data["legal_moves"] = engine.legal_moves()
         return json_response(data)
 
-    async def web_settings(self):
-        payload = await request.json(default={})
-        if not isinstance(payload, dict):
-            payload = {}
-        if "umo_enabled" not in payload:
-            return error_response("缺少 umo_enabled 参数。", status_code=400)
-        raw = payload.get("umo_enabled")
-        if isinstance(raw, str):
-            enabled = raw.strip().lower() in ("1", "true", "yes", "on", "开", "开启", "打开")
-        else:
-            enabled = bool(raw)
-        enabled = self.store.set_umo_enabled(enabled)
-        logger.info("三棋插件 UMO 开关已%s。", "开启" if enabled else "关闭")
-        return json_response(
-            {
-                "umo_enabled": enabled,
-                "board_size": self._config_board_size(),
-                "default_render": self._config_default_render(),
-            }
-        )
-
     # ------------------------------------------------------------------ 事件基础
     @staticmethod
     def _sender_uid(event: AstrMessageEvent) -> str:
@@ -213,8 +181,66 @@ class ThreeChessPlugin(Star):
             return ""
 
     @staticmethod
-    def _umo(event: AstrMessageEvent) -> str:
-        return str(getattr(event, "unified_msg_origin", "") or "")
+    def _event_source(event: AstrMessageEvent) -> tuple[str, str, str]:
+        """读取事件来源：返回 (群号, 群名, 平台名)；私聊群号为空。"""
+        group_id = ""
+        try:
+            group_id = str(event.get_group_id() or "")
+        except Exception:
+            group_id = ""
+        group_name = ""
+        try:
+            group = getattr(getattr(event, "message_obj", None), "group", None)
+            if group is not None:
+                group_name = str(
+                    getattr(group, "group_name", "") or getattr(group, "name", "") or ""
+                )
+        except Exception:
+            group_name = ""
+        platform = ""
+        try:
+            getter = getattr(event, "get_platform_name", None)
+            if callable(getter):
+                platform = str(getter() or "")
+        except Exception:
+            platform = ""
+        return group_id, group_name, platform
+
+    @classmethod
+    def _format_event_source(cls, event: AstrMessageEvent) -> str:
+        group_id, group_name, platform = cls._event_source(event)
+        if group_id:
+            label = f"群聊[{platform or '未知平台'}] {group_id}"
+            if group_name:
+                label += f"（{group_name}）"
+            return label
+        return f"私聊[{platform}]" if platform else "私聊"
+
+    def _log_event(
+        self,
+        action: str,
+        meta: dict[str, Any] | None = None,
+        event: AstrMessageEvent | None = None,
+        uid: str = "",
+        detail: str = "",
+    ) -> None:
+        """后台日志：每条记录都带对局来源群聊/私聊，便于追溯。"""
+        parts = ["三棋日志", action]
+        if meta is not None:
+            gid = meta.get("id", "")
+            engine = self.store.engines.get(gid)
+            name = engine.display_name if engine else meta.get("game", "")
+            parts.append(
+                f"对局{gid}（{name}｜{mode_name(meta.get('mode', MODE_PVE))}）"
+            )
+            parts.append(f"来源：{self.store.source_label(meta)}")
+        if event is not None:
+            parts.append(f"当前会话：{self._format_event_source(event)}")
+        if uid:
+            parts.append(f"UID：{uid}")
+        if detail:
+            parts.append(detail)
+        logger.info("｜".join(parts))
 
     @staticmethod
     def _text(event: AstrMessageEvent) -> str:
@@ -261,11 +287,7 @@ class ThreeChessPlugin(Star):
         uid = self._sender_uid(event)
         if not uid:
             return None
-        return self.store.find_active_for_uid(
-            uid,
-            umo=self._umo(event),
-            umo_enabled=self.store.umo_enabled,
-        )
+        return self.store.find_active_for_uid(uid)
 
     # ------------------------------------------------------------------ 文本构建
     def _board_header(self, meta: dict[str, Any], engine: Any) -> str:
@@ -451,23 +473,31 @@ class ThreeChessPlugin(Star):
             render_mode = RENDER_IMAGE
         elif any(keyword in normalized for keyword in ("文字", "文本", "text")):
             render_mode = RENDER_TEXT
-        umo = self._umo(event)
+        group_id, group_name, platform = self._event_source(event)
         try:
-            abandoned = self.store.abandon_active_for_uid(
-                uid, umo=umo, umo_enabled=self.store.umo_enabled
-            )
+            abandoned = self.store.abandon_active_for_uid(uid)
+            for old_gid in abandoned:
+                old_meta = self.store.games.get(old_gid)
+                if old_meta is not None:
+                    self._log_event("自动结束（重新开局）", old_meta, event, uid)
             meta = self.store.create_game(
                 game_key,
                 mode,
                 render_mode,
                 owner_uid=uid,
-                umo=umo,
                 board_size=self._config_board_size(),
+                group_id=group_id,
+                group_name=group_name,
+                platform=platform,
             )
         except Exception as exc:  # noqa: BLE001 - 不让异常拖垮机器人
             logger.error("三棋开局失败：%s", exc)
             return [event.plain_result("开局失败，请稍后重试。")]
         engine = self.store.engines[meta["id"]]
+        start_detail = f"棋种={engine.display_name}｜显示={render_name(render_mode)}"
+        if abandoned:
+            start_detail += "｜自动结束=" + "、".join(abandoned)
+        self._log_event("开局", meta, event, uid, start_detail)
         headline = f"开局成功！对局编号：{meta['id']}"
         if abandoned:
             headline += "\n（已自动结束你之前进行中的对局：" + "、".join(abandoned) + "）"
@@ -495,6 +525,9 @@ class ThreeChessPlugin(Star):
         meta = self.store.games[gid]
         engine = self.store.engines[gid]
         side = str(payload)
+        self._log_event(
+            "加入对局", meta, event, uid, f"执{engine.side_label(side)}"
+        )
         headline = (
             f"玩家 UID {uid} 已加入对局 {gid}（{engine.side_label(side)}）！"
         )
@@ -522,12 +555,23 @@ class ThreeChessPlugin(Star):
         uid = self._sender_uid(event)
         outcome = self.store.apply_move(meta["id"], uid, coord_text)
         if not outcome.ok:
+            self._log_event(
+                "走棋失败",
+                self.store.games.get(meta["id"], meta),
+                event,
+                uid,
+                outcome.message,
+            )
             return [event.plain_result(f"对局 {meta['id']}：{outcome.message}")]
         meta = self.store.games[meta["id"]]
         engine = self.store.engines[meta["id"]]
         lines = [outcome.message]
         if outcome.ai_message:
             lines.append("电脑应手：" + outcome.ai_message)
+        move_detail = f"玩家：{outcome.message}"
+        if outcome.ai_message:
+            move_detail += f"；电脑：{outcome.ai_message}"
+        self._log_event("走棋", meta, event, uid, move_detail)
         headline = f"对局 {meta['id']} 走棋：\n" + "\n".join(lines)
         return self._build_replies(event, meta, engine, headline)
 
@@ -552,6 +596,7 @@ class ThreeChessPlugin(Star):
             return [event.plain_result(message)]
         meta = self.store.games[meta["id"]]
         engine = self.store.engines[meta["id"]]
+        self._log_event("认输", meta, event, uid, message)
         return self._build_replies(event, meta, engine, message)
 
     def _cmd_abandon(self, event: AstrMessageEvent) -> list[Any]:
@@ -564,16 +609,12 @@ class ThreeChessPlugin(Star):
             return [event.plain_result(message)]
         meta = self.store.games[meta["id"]]
         engine = self.store.engines[meta["id"]]
+        self._log_event("结束对局", meta, event, uid, message)
         return self._build_replies(event, meta, engine, message)
 
     def _cmd_list(self, event: AstrMessageEvent) -> list[Any]:
         uid = self._sender_uid(event)
-        games = self.store.find_games_for_uid(
-            uid,
-            umo=self._umo(event),
-            umo_enabled=self.store.umo_enabled,
-            active_only=False,
-        )[:10]
+        games = self.store.find_games_for_uid(uid, active_only=False)[:10]
         if not games:
             return [
                 event.plain_result(
@@ -638,9 +679,8 @@ class ThreeChessPlugin(Star):
             "  /棋 结束  结束当前对局          /棋 列表  我的最近对局\n"
             "  /棋 规则 [棋种]  各棋规则与术语  /棋 帮助  本说明\n"
             "■ 对局编号：# 开头的 6 位数字/大小写字母（如 #Ab3xK9），每局唯一。\n"
-            "  WebUI → 扩展 → 三棋对局 可查看所有对局编号、状态、棋盘，\n"
-            "  并可控制 UMO 开关（默认关闭：关闭时按 UID 关联对局；\n"
-            "  开启后对局按 UMO 会话隔离，不同群/私聊互不可见）。"
+            "  WebUI → 扩展 → 三棋对局 可查看所有对局编号、来源、状态与棋盘。\n"
+            "  后台日志会记录每局来自哪个群聊或私聊，便于追溯。"
         )
 
     # ------------------------------------------------------------------ 裸坐标 @机器人
@@ -663,6 +703,13 @@ class ThreeChessPlugin(Star):
             return
         outcome = self.store.apply_move(meta["id"], uid, text)
         if not outcome.ok:
+            self._log_event(
+                "走棋失败",
+                self.store.games.get(meta["id"], meta),
+                event,
+                uid,
+                outcome.message,
+            )
             yield event.plain_result(f"对局 {meta['id']}：{outcome.message}")
             return
         meta = self.store.games[meta["id"]]
@@ -670,6 +717,10 @@ class ThreeChessPlugin(Star):
         lines = [outcome.message]
         if outcome.ai_message:
             lines.append("电脑应手：" + outcome.ai_message)
+        move_detail = f"玩家：{outcome.message}"
+        if outcome.ai_message:
+            move_detail += f"；电脑：{outcome.ai_message}"
+        self._log_event("走棋", meta, event, uid, move_detail)
         headline = f"对局 {meta['id']} 走棋：\n" + "\n".join(lines)
         for reply in self._build_replies(event, meta, engine, headline):
             yield reply
